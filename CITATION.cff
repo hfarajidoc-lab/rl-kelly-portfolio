@@ -1,0 +1,22 @@
+cff-version: 1.2.0
+message: "If you use this software, please cite it as below."
+title: "RL-Kelly Portfolio Optimization"
+abstract: >-
+  Code reproducing the study "Does the Kelly Criterion Improve Reinforcement
+  Learning Portfolio Management? Evidence from the S&P 500 Market": a PPO
+  reinforcement-learning portfolio agent compared with Markowitz, Equal Weight,
+  and two Kelly-criterion integrations (renormalised and cash-pocket), with a
+  multi-seed robustness check.
+authors:
+  - family-names: Faraji
+    given-names: Hicham
+version: 1.0.0
+date-released: "2026-06-22"
+license: MIT
+keywords:
+  - reinforcement learning
+  - Kelly criterion
+  - portfolio optimization
+  - proximal policy optimization
+  - quantitative finance
+url: "https://github.com/USERNAME/rl-kelly-portfolio"
