@@ -5,13 +5,17 @@ abstract: >-
   Code reproducing the study "Does the Kelly Criterion Improve Reinforcement
   Learning Portfolio Management? Evidence from the S&P 500 Market": a PPO
   reinforcement-learning portfolio agent compared with Markowitz, Equal Weight,
-  and two Kelly-criterion integrations (renormalised and cash-pocket), with a
-  multi-seed robustness check.
+  two passive benchmarks (Buy & Hold, 60/40), and two Kelly-criterion
+  integrations (renormalised and cash-pocket), with a multi-seed robustness
+  check.
 authors:
   - family-names: Faraji
     given-names: Hicham
-version: 1.0.0
-date-released: "2026-06-22"
+  - family-names: El Kabbouri
+    given-names: Mounime
+version: 1.1.0
+doi: 10.5281/zenodo.20802108
+date-released: "2026-07-08"
 license: MIT
 keywords:
   - reinforcement learning
@@ -19,4 +23,4 @@ keywords:
   - portfolio optimization
   - proximal policy optimization
   - quantitative finance
-url: "https://github.com/USERNAME/rl-kelly-portfolio"
+url: "https://github.com/hfarajidoc-lab/rl-kelly-portfolio"

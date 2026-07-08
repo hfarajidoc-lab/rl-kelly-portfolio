@@ -1,5 +1,6 @@
-# Outputs générés par le script
+# Outputs générés
 study_output/
+benchmarks_output/
 *.png
 *.pdf
 

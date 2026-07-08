@@ -6,7 +6,7 @@ Article : "Does the Kelly Criterion Improve Reinforcement Learning Portfolio
 Management? Evidence from the S&P 500 Market"
 Auteur : Hicham Faraji
 
-SCRIPT UNIQUE ET AUTONOME (v2 — avec poche de liquidité) : ne nécessite aucun
+SCRIPT UNIQUE ET AUTONOME (v1.1.0 — poche de liquidité + benchmarks passifs) : ne nécessite aucun
 autre fichier. Il contient l'étude complète (figures + tableaux) ET la
 vérification de robustesse multi-graines, pilotées par l'option --mode.
 Cette version ajoute une 5e stratégie, RL-Kelly-Cash, dans laquelle le critère
@@ -21,9 +21,10 @@ CE QUE FAIT CE SCRIPT :
   1. Télécharge les prix réels des actions S&P 500 (Yahoo Finance)
   2. Calcule les indicateurs techniques (SMA, RSI, MACD, momentum, volatilité)
   3. Backteste 5 stratégies : Markowitz, Equal Weight, RL (PPO),
-       RL-Kelly (PPO+Kelly renormalisé) et RL-Kelly-Cash (Kelly + poche de liquidité)
+       RL-Kelly (PPO+Kelly renormalisé) et RL-Kelly-Cash (Kelly + poche de liquidité),
+       plus 2 benchmarks passifs : Buy & Hold (équipondéré, jamais rééquilibré) et 60/40
   4. Calcule tous les indicateurs de performance (Sharpe, Sortino, MDD, VaR, CVaR)
-  5. Exécute les tests statistiques (t de Student, Wilcoxon, Diebold-Mariano)
+  5. Exécute les tests statistiques (t de Student apparié, Wilcoxon)
   6. GENERE TOUTES LES FIGURES en PNG haute résolution (300 dpi) :
        - fig1_cumulative_returns.png   : courbes d'évolution du capital
        - fig2_drawdown.png             : drawdown comparé des stratégies
@@ -331,6 +332,32 @@ def markowitz_backtest(returns: pd.DataFrame, window: int, rebalance_freq: int =
     return pd.Series(port_returns, index=returns.index[window:len(returns) - 1])
 
 
+def buy_and_hold_backtest(prices: pd.DataFrame, start_idx: int) -> pd.Series:
+    """Buy & Hold équipondéré (proxy d'indice passif) : capital réparti également
+    entre les titres au début de la période de test, sans aucun rééquilibrage.
+    Ne nécessite aucune donnée supplémentaire."""
+    p = prices.iloc[start_idx:]
+    norm = p / p.iloc[0]                 # croissance de chaque titre depuis le début
+    port_value = norm.mean(axis=1)       # valeur du portefeuille équipondéré figé
+    return port_value.pct_change().dropna()
+
+
+def sixty_forty_backtest(prices: pd.DataFrame, start_idx: int, start: str, end: str,
+                          bond_ticker: str = "AGG") -> pd.Series:
+    """Portefeuille 60/40 à mix constant (60% actions équipondérées, 40% obligations),
+    rééquilibré quotidiennement. Télécharge un ETF obligataire (AGG par défaut).
+    Renvoie None si les données obligataires ne sont pas disponibles."""
+    try:
+        bond_px = download_price_data([bond_ticker], start, end)
+    except Exception as e:
+        print(f"  [60/40] données obligataires indisponibles ({e}) — benchmark ignoré.")
+        return None
+    stock_ret = prices.pct_change().mean(axis=1)          # jambe actions équipondérée
+    bond_ret = bond_px.iloc[:, 0].pct_change()            # jambe obligataire
+    port = (0.60 * stock_ret + 0.40 * bond_ret).dropna()
+    return port[port.index >= prices.index[start_idx]]
+
+
 # ============================================================
 # 5. ENTRAINEMENT PPO
 # ============================================================
@@ -422,6 +449,14 @@ def compute_performance(returns: pd.Series, periods_per_year: int = 252,
 
 
 def statistical_tests(returns_a: pd.Series, returns_b: pd.Series) -> Dict[str, float]:
+    """Tests de significativité sur les rendements journaliers appariés.
+
+    NOTE (v1.1.0) : le test de Diebold-Mariano a été retiré. Tel qu'implémenté,
+    il se réduisait à un test sur la moyenne du différentiel de rendements et
+    reproduisait donc le t-test apparié, sans apporter d'information nouvelle.
+    Un vrai test de Diebold-Mariano compare des différentiels de perte de
+    prévision, ce qui sort du cadre de cette étude.
+    """
     from scipy import stats
     aligned = pd.concat([returns_a, returns_b], axis=1).dropna()
     a, b = aligned.iloc[:, 0], aligned.iloc[:, 1]
@@ -430,16 +465,8 @@ def statistical_tests(returns_a: pd.Series, returns_b: pd.Series) -> Dict[str, f
         w_stat, w_p = stats.wilcoxon(a, b)
     except ValueError:
         w_stat, w_p = np.nan, np.nan
-    # Diebold-Mariano simplifié sur les pertes quadratiques de rendement vs 0 (proxy de précision directionnelle)
-    try:
-        d = (a.values - b.values)
-        dm_stat = d.mean() / (d.std(ddof=1) / np.sqrt(len(d)) + 1e-9)
-        from scipy.stats import norm
-        dm_p = 2 * (1 - norm.cdf(abs(dm_stat)))
-    except Exception:
-        dm_stat, dm_p = np.nan, np.nan
-    return {"t_stat": t_stat, "t_pvalue": t_p, "wilcoxon_stat": w_stat,
-            "wilcoxon_pvalue": w_p, "diebold_mariano_stat": dm_stat, "diebold_mariano_pvalue": dm_p}
+    return {"t_stat": t_stat, "t_pvalue": t_p,
+            "wilcoxon_stat": w_stat, "wilcoxon_pvalue": w_p}
 
 
 def yearly_returns_table(returns_dict: Dict[str, pd.Series]) -> pd.DataFrame:
@@ -466,7 +493,8 @@ def generate_figures(returns_dict: Dict[str, pd.Series], weights_rlkelly: pd.Dat
         "axes.spines.top": False, "axes.spines.right": False,
         "figure.dpi": 150,
     })
-    colors = {"Markowitz": "#8C8C8C", "Equal Weight": "#5B9BD5", "RL": "#ED7D31", "RL-Kelly": "#1F3864", "RL-Kelly-Cash": "#2CA02C"}
+    colors = {"Markowitz": "#8C8C8C", "Equal Weight": "#5B9BD5", "Buy & Hold": "#9467BD",
+              "60/40": "#17BECF", "RL": "#ED7D31", "RL-Kelly": "#1F3864", "RL-Kelly-Cash": "#2CA02C"}
     fig_dir = os.path.join(out_dir, "figures")
 
     # --- Fig 1 : Courbes de rendement cumulé ---
@@ -474,8 +502,8 @@ def generate_figures(returns_dict: Dict[str, pd.Series], weights_rlkelly: pd.Dat
     for name, r in returns_dict.items():
         cum = (1 + r).cumprod()
         ax.plot(cum.index, cum.values, label=name, color=colors.get(name), linewidth=1.8)
-    ax.set_title("Évolution comparée du capital cumulé (base 1.0)")
-    ax.set_ylabel("Valeur du portefeuille")
+    ax.set_title("Cumulative capital growth (base 1.0)")
+    ax.set_ylabel("Portfolio value")
     ax.legend(frameon=False)
     ax.grid(alpha=0.25)
     fig.tight_layout()
@@ -489,7 +517,7 @@ def generate_figures(returns_dict: Dict[str, pd.Series], weights_rlkelly: pd.Dat
         dd = cum / cum.cummax() - 1.0
         ax.fill_between(dd.index, dd.values * 100, 0, alpha=0.15, color=colors.get(name))
         ax.plot(dd.index, dd.values * 100, label=name, color=colors.get(name), linewidth=1.5)
-    ax.set_title("Drawdown comparé des stratégies")
+    ax.set_title("Comparative drawdown of strategies")
     ax.set_ylabel("Drawdown (%)")
     ax.legend(frameon=False)
     ax.grid(alpha=0.25)
@@ -503,8 +531,8 @@ def generate_figures(returns_dict: Dict[str, pd.Series], weights_rlkelly: pd.Dat
         roll_sharpe = (r.rolling(126).mean() / (r.rolling(126).std() + 1e-9)) * np.sqrt(252)
         ax.plot(roll_sharpe.index, roll_sharpe.values, label=name, color=colors.get(name), linewidth=1.5)
     ax.axhline(0, color="black", linewidth=0.8, linestyle="--", alpha=0.5)
-    ax.set_title("Ratio de Sharpe glissant (fenêtre de 126 jours)")
-    ax.set_ylabel("Sharpe ratio annualisé")
+    ax.set_title("Rolling Sharpe ratio (126-day window)")
+    ax.set_ylabel("Annualised Sharpe ratio")
     ax.legend(frameon=False)
     ax.grid(alpha=0.25)
     fig.tight_layout()
@@ -520,9 +548,9 @@ def generate_figures(returns_dict: Dict[str, pd.Series], weights_rlkelly: pd.Dat
                         extent=[0, sub.shape[1], 0, sub.shape[0]])
         ax.set_yticks(np.arange(len(top_assets)) + 0.5)
         ax.set_yticklabels(top_assets[::-1])
-        ax.set_xlabel("Temps (semaines)")
-        ax.set_title("Évolution des poids du portefeuille RL-Kelly (top 15 actifs)")
-        fig.colorbar(im, ax=ax, label="Poids alloué")
+        ax.set_xlabel("Time (weeks)")
+        ax.set_title("RL-Kelly portfolio weights over time (top 15 assets)")
+        fig.colorbar(im, ax=ax, label="Allocated weight")
         fig.tight_layout()
         fig.savefig(os.path.join(fig_dir, "fig4_weights_heatmap_rlkelly.png"), dpi=300)
         plt.close(fig)
@@ -531,10 +559,10 @@ def generate_figures(returns_dict: Dict[str, pd.Series], weights_rlkelly: pd.Dat
     if kelly_hist is not None and len(kelly_hist) > 0:
         fig, ax = plt.subplots(figsize=(10, 4.5))
         smoothed = kelly_hist.rolling(21).mean()
-        ax.plot(kelly_hist.index, kelly_hist.values, color="#BFBFBF", linewidth=0.7, label="Fraction brute")
-        ax.plot(smoothed.index, smoothed.values, color="#1F3864", linewidth=2, label="Moyenne mobile 21j")
-        ax.set_title("Évolution de la fraction de Kelly moyenne (agent RL-Kelly)")
-        ax.set_ylabel("Fraction de Kelly (moyenne sur actifs)")
+        ax.plot(kelly_hist.index, kelly_hist.values, color="#BFBFBF", linewidth=0.7, label="Raw fraction")
+        ax.plot(smoothed.index, smoothed.values, color="#1F3864", linewidth=2, label="21-day moving average")
+        ax.set_title("Mean Kelly fraction over time (RL-Kelly agent)")
+        ax.set_ylabel("Kelly fraction (mean over assets)")
         ax.legend(frameon=False)
         ax.grid(alpha=0.25)
         fig.tight_layout()
@@ -543,10 +571,10 @@ def generate_figures(returns_dict: Dict[str, pd.Series], weights_rlkelly: pd.Dat
 
     # --- Fig 6 : Barres comparatives des indicateurs clés ---
     perf = {name: compute_performance(r) for name, r in returns_dict.items()}
-    metrics = ["Ratio de Sharpe", "Ratio de Sortino"]
+    metrics = ["Sharpe ratio", "Sortino ratio"]
     fig, axes = plt.subplots(1, 2, figsize=(11, 4.5))
     names = list(perf.keys())
-    for ax, metric_key, title in zip(axes, ["sharpe", "sortino"], ["Ratio de Sharpe", "Ratio de Sortino"]):
+    for ax, metric_key, title in zip(axes, ["sharpe", "sortino"], ["Sharpe ratio", "Sortino ratio"]):
         vals = [getattr(perf[n], metric_key) for n in names]
         bars = ax.bar(names, vals, color=[colors.get(n) for n in names])
         ax.set_title(title)
@@ -554,7 +582,7 @@ def generate_figures(returns_dict: Dict[str, pd.Series], weights_rlkelly: pd.Dat
         for b, v in zip(bars, vals):
             ax.text(b.get_x() + b.get_width() / 2, v, f"{v:.2f}", ha="center",
                     va="bottom" if v >= 0 else "top", fontsize=9)
-    fig.suptitle("Comparaison des indicateurs de performance ajustée au risque", fontweight="bold")
+    fig.suptitle("Comparison of risk-adjusted performance indicators", fontweight="bold")
     fig.tight_layout()
     fig.savefig(os.path.join(fig_dir, "fig6_performance_bars.png"), dpi=300)
     plt.close(fig)
@@ -569,7 +597,7 @@ def generate_figures(returns_dict: Dict[str, pd.Series], weights_rlkelly: pd.Dat
             if mask.sum() > 0:
                 cum = (1 + r[mask]).cumprod()
                 ax.plot(cum.index, cum.values, label=name, color=colors.get(name), linewidth=1.8)
-        ax.set_title("Zoom — Résilience pendant la crise du COVID-19 (fév.-juin 2020)")
+        ax.set_title("Zoom — Resilience during the COVID-19 crisis (Feb-Jun 2020)")
     else:
         # Fallback : zoom sur la pire période de marché disponible
         bench = list(returns_dict.values())[0]
@@ -582,15 +610,15 @@ def generate_figures(returns_dict: Dict[str, pd.Series], weights_rlkelly: pd.Dat
             if mask.sum() > 0:
                 cum = (1 + r[mask]).cumprod()
                 ax.plot(cum.index, cum.values, label=name, color=colors.get(name), linewidth=1.8)
-        ax.set_title(f"Zoom — Période de forte volatilité ({start_zoom.date()} à {end_zoom.date()})")
-    ax.set_ylabel("Valeur du portefeuille (rebasée)")
+        ax.set_title(f"Zoom — High-volatility window ({start_zoom.date()} to {end_zoom.date()})")
+    ax.set_ylabel("Portfolio value (rebased)")
     ax.legend(frameon=False)
     ax.grid(alpha=0.25)
     fig.tight_layout()
     fig.savefig(os.path.join(fig_dir, "fig7_crisis_zoom.png"), dpi=300)
     plt.close(fig)
 
-    print(f"  7 figures générées dans {fig_dir}/")
+    print(f"  7 figures generated in {fig_dir}/")
 
 
 # ============================================================
@@ -603,20 +631,20 @@ def export_tables(performance_table: pd.DataFrame, stats_table: pd.DataFrame,
 
     performance_table.to_csv(os.path.join(tab_dir, "table1_performance_comparison.csv"))
     with open(os.path.join(tab_dir, "table1_performance_comparison.md"), "w") as f:
-        f.write("## Tableau 1 — Comparaison des performances des modèles\n\n")
+        f.write("## Table 1 — Performance comparison of the models\n\n")
         f.write(performance_table.to_markdown())
 
     stats_table.to_csv(os.path.join(tab_dir, "table2_statistical_tests.csv"))
     with open(os.path.join(tab_dir, "table2_statistical_tests.md"), "w") as f:
-        f.write("## Tableau 2 — Tests statistiques (RL-Kelly vs. autres stratégies)\n\n")
+        f.write("## Table 2 — Statistical tests (RL-Kelly and RL-Kelly-Cash vs. other strategies)\n\n")
         f.write(stats_table.to_markdown())
 
     yearly_table.to_csv(os.path.join(tab_dir, "table3_yearly_returns.csv"))
     with open(os.path.join(tab_dir, "table3_yearly_returns.md"), "w") as f:
-        f.write("## Tableau 3 — Rendements annuels par stratégie (%)\n\n")
+        f.write("## Table 3 — Annual returns by strategy (%)\n\n")
         f.write(yearly_table.to_markdown())
 
-    print(f"  Tableaux exportés (CSV + Markdown) dans {tab_dir}/")
+    print(f"  Tables exported (CSV + Markdown) to {tab_dir}/")
 
 
 # ============================================================
@@ -647,6 +675,10 @@ def run_full_study(tickers: List[str], start: str, end: str, window: int = 50,
     mkw_returns_full = markowitz_backtest(indicators["returns"], window)
     mkw_returns = mkw_returns_full[mkw_returns_full.index >= prices.index[train_end_idx]]
 
+    print("[4b/8] Backtest Buy & Hold et 60/40 (période de test)...")
+    bh_returns = buy_and_hold_backtest(prices, train_end_idx)
+    sf_returns = sixty_forty_backtest(prices, train_end_idx, start, end)
+
     print("[5/8] Entraînement agent RL (sans Kelly)...")
     model_rl = train_ppo_agent(prices, indicators, use_kelly=False, window=window,
                                 total_timesteps=total_timesteps, risk_lambda=risk_lambda,
@@ -675,7 +707,10 @@ def run_full_study(tickers: List[str], start: str, end: str, window: int = 50,
 
     print("[7/8] Calcul des indicateurs de performance et tests statistiques...")
     returns_dict = {"Markowitz": mkw_returns, "Equal Weight": ew_returns,
+                     "Buy & Hold": bh_returns,
                      "RL": rl_returns, "RL-Kelly": rlk_returns, "RL-Kelly-Cash": rlkc_returns}
+    if sf_returns is not None:
+        returns_dict["60/40"] = sf_returns
     perf = {name: compute_performance(r) for name, r in returns_dict.items()}
     performance_table = pd.DataFrame({name: report.to_dict() for name, report in perf.items()})
 
@@ -800,7 +835,7 @@ def run_robustness(tickers, start, end, window=50, total_timesteps=200_000,
     labels = [lab for lab, _, _ in _VARIANTS]
     header = "| Indicateur | " + " | ".join(f"{l} (moy. ± σ)" for l in labels) + " |"
     sep = "|---" * (len(labels) + 1) + "|"
-    lines = [f"## Tableau 4 — Robustesse multi-graines (moyenne ± écart-type, {len(seeds)} graines)\n", header, sep]
+    lines = [f"## Table 4 — Multi-seed robustness (mean +/- std, {len(seeds)} seeds)\n", header, sep]
     for m in _ROB_METRICS:
         cells = " | ".join(f"{summary[l][m]['mean']} ± {summary[l][m]['std']}" for l in labels)
         lines.append(f"| {m} | {cells} |")
